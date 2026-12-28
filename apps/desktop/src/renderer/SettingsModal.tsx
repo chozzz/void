@@ -1,4 +1,4 @@
-import { Archive, ArrowLeft, Blocks, BookOpen, Brain, FolderPlus, Info, KeyRound, PanelRight, ScrollText, Settings2, SlidersHorizontal, Trash2, UserRound, UsersRound, Variable, type LucideIcon } from "lucide-react";
+import { Archive, ArrowLeft, Blocks, BookOpen, Brain, FolderPlus, Info, KeyRound, Network, PanelRight, ScrollText, Settings2, SlidersHorizontal, Trash2, UserRound, UsersRound, Variable, type LucideIcon } from "lucide-react";
 import { Dialog, VisuallyHidden } from "radix-ui";
 import { Suspense, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -15,6 +15,7 @@ import { AppearanceSettings, BrowserSettings, CaffeinateSettings, CommitCreditSe
 import { DeleteProject, knowledgeScope, MemorySetting, ProjectGeneralSettings, SettingScope, type ProjectListActions, type ProjectSettingsProps } from "./settings/ProjectSettings";
 import { ProjectSkills } from "./settings/ProjectSkills";
 import { ProjectsSettings } from "./settings/ProjectsSettings";
+import { RemoteSettings } from "./settings/RemoteSettings";
 import { ProjectKeys } from "./settings/SavedKeys";
 import { TeamsSettings } from "./settings/ShareSettings";
 import { InternalPromptsSettings } from "./settings/InternalPromptsSettings";
@@ -66,7 +67,7 @@ export function whenSettingsRead(open: () => void, also?: Promise<unknown>): voi
 }
 
 /** Settings' sections (sectionsOf). */
-export type SettingsSection = "account" | "share" | "projects" | "providers" | "plugins" | "configurations" | "internal-prompts" | "archived" | "sessions" | "about";
+export type SettingsSection = "account" | "share" | "projects" | "providers" | "remote" | "plugins" | "configurations" | "internal-prompts" | "archived" | "sessions" | "about";
 type ProjectSection = "general" | "env-vars" | "memories" | "skills" | "delete";
 
 /**
@@ -253,6 +254,7 @@ function sectionsOf(state: AppState, actions: SettingsActions, providers: ReactN
     ) },
     { id: "projects", label: "New projects", icon: FolderPlus, apart: true, content: <ProjectsSettings /> },
     { id: "providers", label: "Providers", icon: KeyRound, content: providers },
+    { id: "remote", label: "Remote", icon: Network, content: <RemoteSettings /> },
     { id: "configurations", label: "Toggles", icon: SlidersHorizontal, content: <><AppearanceSettings /><ChatSettings /><WorktreeModeSetting /><ReviewSettings /><CommitCreditSetting /><ProjectTrustSetting /><CaffeinateSettings /><BrowserSettings /><PrivacySettings /></> },
     { id: "internal-prompts", label: "Internal prompts", icon: ScrollText, content: <InternalPromptsSettings /> },
     { id: "sessions", label: "Archived sessions", icon: Archive, apart: true, ...sessions },

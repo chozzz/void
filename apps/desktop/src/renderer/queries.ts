@@ -426,7 +426,12 @@ export function changeSettings(id: string, change: SettingsChange): void {
   const ai = queryClient.getQueryData(aiSettingsKey);
   const shown = (t: ThreadInfo): ThreadInfo => {
     try {
-      return ai ? withSettings(t, changedSettings(t, ai, change)) : t;
+      const settings = ai ? withSettings(t, changedSettings(t, ai, change)) : t;
+      // A remote host (and its working folder) sit on the thread, not the model settings: shown as picked, at once.
+      const hostId = change.hostId;
+      if (hostId === undefined) return settings;
+      const { hostId: _, ...rest } = settings;
+      return hostId ? { ...settings, hostId, ...(change.remotePath ? { worktreePath: change.remotePath } : {}) } : rest;
     } catch {
       return t;
     }

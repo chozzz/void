@@ -3,7 +3,7 @@
   "plugins": ["typescript", "unicorn", "oxc", "react", "import"],
   "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
   "categories": { "correctness": "error" },
-  "ignorePatterns": ["src/renderer/welcome/voidCore.js"],
+  "ignorePatterns": ["src/renderer/welcome/voidCore.js", "src/remote/**"],
   "rules": {
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",

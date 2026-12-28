@@ -1,6 +1,5 @@
 import type { JSONValue, Tool } from "ai";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { glob, type FileSystemAdapter, type GlobOptions } from "tinyglobby";
 import { z } from "zod";
@@ -8,6 +7,8 @@ import { exec } from "../children";
 import { isRepository } from "../git";
 import { clip } from "../tasks";
 import { approve, approveOutside, ASKS, located, tool, type NativeTools, type WorktreeContext } from "./context";
+import { remoteFs, remoteFor } from "../ssh/remote";
+import { run as sshRun } from "../ssh/connection";
 
 const MB = 1024 * 1024;
 /** Files the model reads as they are: images and PDFs, up to what the providers take. */
@@ -24,12 +25,12 @@ export const modelFileType = (file: string) => AS_FILE[path.extname(file).toLowe
 /** A file that goes to the model as itself, in base64: from the worktree, or the web. */
 export type FileOutput = { path: string; mediaType: string; data: string } | { url: string; mediaType: string; data: string };
 
-async function readAsFile(full: string, file: string): Promise<FileOutput | null> {
+async function readAsFile(ctx: WorktreeContext, full: string, file: string): Promise<FileOutput | null> {
   const kind = modelFileType(full);
   if (!kind) return null;
-  const { size } = await stat(full);
-  if (size > kind.max) throw new Error(`${file} is ${Math.round(size / MB)} MB, too big to read (at most ${kind.max / MB} MB).`);
-  return { path: file, mediaType: kind.mediaType, data: (await readFile(full)).toString("base64") };
+  const bytes = await remoteFs.readBytes(ctx.cwd, full);
+  if (bytes && bytes.length > kind.max) throw new Error(`${file} is ${Math.round(bytes.length / MB)} MB, too big to read (at most ${kind.max / MB} MB).`);
+  return { path: file, mediaType: kind.mediaType, data: (bytes ?? Buffer.alloc(0)).toString("base64") };
 }
 
 const isFile = (output: unknown): output is FileOutput =>
@@ -52,13 +53,13 @@ function numbered(text: string, from: number, to: number): string {
 }
 
 /** A folder's files and folders, two levels deep, without hidden ones or node_modules. */
-async function listFolder(full: string, depth = 2, prefix = ""): Promise<string[]> {
-  const entries = (await readdir(full, { withFileTypes: true })).filter((e) => !e.name.startsWith(".") && e.name !== "node_modules").sort((a, b) => a.name.localeCompare(b.name));
+async function listFolder(ctx: WorktreeContext, full: string, depth = 2, prefix = ""): Promise<string[]> {
+  const entries = (await remoteFs.listFolder(ctx.cwd, full)).filter((e) => !e.name.startsWith(".") && e.name !== "node_modules").sort((a, b) => a.name.localeCompare(b.name));
   const lines: string[] = [];
   for (const entry of entries.slice(0, 300)) {
     const name = prefix + entry.name;
-    if (!entry.isDirectory()) lines.push(name);
-    else lines.push(`${name}/`, ...(depth > 1 ? await listFolder(path.join(full, entry.name), depth - 1, `${name}/`) : []));
+    if (!entry.directory) lines.push(name);
+    else lines.push(`${name}/`, ...(depth > 1 ? await listFolder(ctx, path.join(full, entry.name), depth - 1, `${name}/`) : []));
   }
   return lines;
 }
@@ -87,15 +88,14 @@ function textEditorTool(ctx: WorktreeContext, define: NonNullable<NativeTools["t
           // A file made outside the worktree asks here; one changed there asked before it was read.
           if (outside && !early) await approveOutside(ctx, toolCallId, "str_replace_based_edit_tool", { verb: "Write", path: full, detail: `(${text.split("\n").length} lines)` });
           else if (!outside) await approve(ctx, toolCallId, "str_replace_based_edit_tool", summary);
-          await mkdir(path.dirname(full), { recursive: true });
-          await writeFile(full, text);
+          await remoteFs.writeText(ctx.cwd, full, text);
           return done;
         };
         const commands = {
           view: async () => {
-            if ((await stat(full)).isDirectory()) return (await listFolder(full)).join("\n") || "(empty)";
+            if (await remoteFs.isDir(ctx.cwd, full)) return (await listFolder(ctx, full)).join("\n") || "(empty)";
             const [from = 1, to = -1] = input.view_range ?? [];
-            return (await readAsFile(full, file)) ?? numbered(await readFile(full, "utf8"), from, to);
+            return (await readAsFile(ctx, full, file)) ?? numbered(await remoteFs.readText(ctx.cwd, full), from, to);
           },
           create: async () => {
             const text = input.file_text ?? "";
@@ -103,7 +103,7 @@ function textEditorTool(ctx: WorktreeContext, define: NonNullable<NativeTools["t
           },
           str_replace: async () => {
             const old = input.old_str ?? "";
-            const text = await readFile(full, "utf8");
+            const text = await remoteFs.readText(ctx.cwd, full);
             const count = old ? text.split(old).length - 1 : 0;
             if (count === 0) throw new Error(`No match found for replacement in ${file}. Check the text, whitespace included, and try again.`);
             if (count > 1) throw new Error(`Found ${count} matches for replacement text in ${file}. Give more context to make a unique match.`);
@@ -111,7 +111,7 @@ function textEditorTool(ctx: WorktreeContext, define: NonNullable<NativeTools["t
             return write(text.replace(old, () => input.new_str ?? ""), `Modify ${file}`, "Successfully replaced text at exactly one location.");
           },
           insert: async () => {
-            const lines = (await readFile(full, "utf8")).split("\n");
+            const lines = (await remoteFs.readText(ctx.cwd, full)).split("\n");
             const at = input.insert_line ?? 0;
             if (at < 0 || at > lines.length) throw new Error(`Line ${at} is outside ${file} (0 to ${lines.length}).`);
             lines.splice(at, 0, ...(input.insert_text ?? input.new_str ?? "").split("\n"));
@@ -138,9 +138,9 @@ export function editTools(ctx: WorktreeContext) {
         const { full, outside, failed } = await located(ctx, file);
         if (outside) await approveOutside(ctx, toolCallId, "read_file", { verb: "Read", path: full });
         if (failed) throw failed;
-        const asFile = await readAsFile(full, file);
+        const asFile = await readAsFile(ctx, full, file);
         if (asFile) return asFile;
-        const text = await readFile(full, "utf8");
+        const text = await remoteFs.readText(ctx.cwd, full);
         return { path: file, totalLines: text.split("\n").length, content: numbered(text, offset, offset + limit - 1) };
       },
       toModelOutput: asModelOutput,
@@ -154,8 +154,7 @@ export function editTools(ctx: WorktreeContext) {
         if (outside) await approveOutside(ctx, toolCallId, "write_file", { verb: "Write", path: full, detail: lines });
         else await approve(ctx, toolCallId, "write_file", `Write ${file} ${lines}`);
         if (failed) throw failed;
-        await mkdir(path.dirname(full), { recursive: true });
-        await writeFile(full, content);
+        await remoteFs.writeText(ctx.cwd, full, content);
         return { path: file, written: true };
       },
     }),
@@ -172,13 +171,13 @@ export function editTools(ctx: WorktreeContext) {
         // Outside the worktree the user allows it before it's read: a failed match would say what's there.
         if (outside) await approveOutside(ctx, toolCallId, "edit_file", { verb: "Edit", path: full });
         if (failed) throw failed;
-        const text = await readFile(full, "utf8");
+        const text = await remoteFs.readText(ctx.cwd, full);
         const count = text.split(old_string).length - 1;
         if (count === 0) throw new Error(`old_string isn't in ${file}.`);
         if (count > 1 && !replace_all) throw new Error(`old_string appears ${count} times in ${file}; include more context or set replace_all.`);
         if (!outside) await approve(ctx, toolCallId, "edit_file", `Modify ${file}`);
         // A function replacement, so "$" in new_string is taken literally.
-        await writeFile(full, replace_all ? text.split(old_string).join(new_string) : text.replace(old_string, () => new_string));
+        await remoteFs.writeText(ctx.cwd, full, replace_all ? text.split(old_string).join(new_string) : text.replace(old_string, () => new_string));
         return { path: file, replacements: replace_all ? count : 1 };
       },
     }),
@@ -282,11 +281,15 @@ export function searchTools(ctx: WorktreeContext) {
         const { cwd, plain, scope, base } = await searchIn(ctx, where, toolCallId);
         const paths = [...(scope ? [scope] : []), ...(plain ? [":(exclude,glob)**/node_modules/**"] : [])];
         const args = ["grep", "-n", "-I", plain ? "--no-index" : "--untracked", "-E", ...(ignore_case ? ["-i"] : []), "-e", pattern, "--", ...paths];
-        // git grep exits 1 when nothing matches; its reply stopped, it's stopped.
-        const { stdout } = await exec("git", args, { cwd, maxBuffer: 32 * MB, signal: ctx.signal }).catch((err: unknown) => {
-          if (err instanceof Error && "code" in err && err.code === 1) return { stdout: "" };
-          throw new Error((err instanceof Error && "stderr" in err && typeof err.stderr === "string" && err.stderr.trim()) || String(err));
-        });
+        // A remote worktree: grep its host's repository, over ssh.
+        const remote = remoteFor(cwd);
+        const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+        const stdout = remote
+          ? (await sshRun(remote.dir, remote.host, `git -C ${q(cwd)} ${args.map(q).join(" ")}`).catch(() => ({ stdout: "" }))).stdout
+          : (await exec("git", args, { cwd, maxBuffer: 32 * MB, signal: ctx.signal }).catch((err: unknown) => {
+              if (err instanceof Error && "code" in err && err.code === 1) return { stdout: "" };
+              throw new Error((err instanceof Error && "stderr" in err && typeof err.stderr === "string" && err.stderr.trim()) || String(err));
+            })).stdout;
         const lines = stdout.split("\n").filter(Boolean).map((line) => base + line);
         return { count: lines.length, matches: clip(lines.slice(0, LINES_LISTED).join("\n")), truncated: lines.length > LINES_LISTED };
       },

@@ -6,6 +6,8 @@ import { adopt, release } from "./children";
 import { emit, type Handlers } from "./ipc";
 import { userShell } from "./shellEnv";
 import { shellName, withMarks } from "./shellMarks";
+import { remoteFor } from "./ssh/remote";
+import { sshArgs } from "./ssh/connection";
 
 /** A command the user ran from a chat's reply (its ▶, terminalRun), typed `at`. */
 interface Played {
@@ -99,7 +101,12 @@ function firstPrompt(s: Session): Promise<void> {
 async function start(cwd: string): Promise<Session> {
   // The interactive login shell reads the user's profiles itself. Asking shellEnv() first would run them twice in series.
   const shell = await withMarks(userShell, { ...process.env, TERM_PROGRAM: "EfficientWorktrees" });
-  const pty = spawn(userShell, shell.args, { name: "xterm-256color", cols: 100, rows: 30, cwd, env: shell.env });
+  // A remote working folder: the terminal is a shell on its host (ssh there, into that folder), not this computer's.
+  const remote = remoteFor(cwd);
+  const [sshBin, sshOpts] = remote ? sshArgs(remote.dir, remote.host) : [userShell, shell.args];
+  const pty = remote
+    ? spawn(sshBin, [...sshOpts, `cd '${cwd.replace(/'/g, `'\\''`)}' && exec $SHELL -l`], { name: "xterm-256color", cols: 100, rows: 30, env: process.env })
+    : spawn(sshBin, sshOpts, { name: "xterm-256color", cols: 100, rows: 30, cwd, env: shell.env });
   const screen = new Screen({ cols: 100, rows: 30, scrollback: 5000, allowProposedApi: true });
   const serializer = new SerializeAddon();
   screen.loadAddon(serializer);

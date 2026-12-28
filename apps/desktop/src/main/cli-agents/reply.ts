@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { ChildProcess } from "node:child_process";
 import type { ToolSet, UIMessageChunk } from "ai";
 import { savedLog } from "../../shared/messages";
+import type { RemoteHost } from "../../shared/ssh";
 import type { ModelOption, ProjectSkill, Thread } from "../../shared/types";
 import { createTools, systemPrompt, type ToolContext } from "../agent";
 import type { Produced, Steered } from "../agent/loop";
@@ -11,6 +13,10 @@ import type { AgentModelOf, ProviderModel } from "../providers";
 import { shellEnv } from "../shellEnv";
 import { worktreeChanged } from "../status";
 import type { Store } from "../store";
+import { hostById } from "../ssh/hosts";
+import { agentCommandFor, remoteEnv, remoteFound } from "../ssh/shim";
+import { connect, forward, stop } from "../ssh/connection";
+import { hostPassword } from "../ssh/secrets";
 import { serve, type McpContent, type Tool } from "./bridge";
 import { Delivery } from "./delivery";
 import { agentPrompt, askedIn } from "./prompts";
@@ -33,7 +39,16 @@ type OutputPart = Extract<ModelOutput, { type: "content" }>["value"][number];
  */
 type ChatAgent = AgentModelOf & Pick<AgentTurn, "effort" | "fast" | "learned" | "env">;
 /** `asked`: what the turn answers, in words, for an agent that can forget that (types.ts `forgets`). `steers`: a chat's turn's steering, which takes in what the user sent as it went (steering.ts); none for a subagent's. `skills`: its project's, for a message that calls one. */
-type AgentReply = Omit<AgentTurn, "mcp" | "emit" | "model" | "steerable" | "ending"> & ChatAgent & { tools: AppTools; write: (chunk: UIMessageChunk) => void; keepPartial: (session: string) => Promise<void>; asked: string | null; steers?: Steered | undefined; skills?: ProjectSkill[] | undefined };
+type AgentReply = Omit<AgentTurn, "mcp" | "emit" | "model" | "steerable" | "ending"> & ChatAgent & {
+  tools: AppTools;
+  write: (chunk: UIMessageChunk) => void;
+  keepPartial: (session: string) => Promise<void>;
+  asked: string | null;
+  steers?: Steered | undefined;
+  skills?: ProjectSkill[] | undefined;
+  /** The remote host this turn runs on (main/ssh/), and the app's data folder; its working folder is `cwd` on that host. */
+  remote?: { dir: string; host: RemoteHost };
+};
 
 /** A tool's description: its own, or (one made from the chat's context) what it gives with none. */
 function describe(tool: AppTool): string {
@@ -165,7 +180,7 @@ function compactionPart(write: (chunk: UIMessageChunk) => void, closeText: () =>
 }
 
 /** One of the agent's turns, written as chunks: its conversation's session, to go on with. */
-async function agentReply({ agent, found, tools, write: put, keepPartial, asked, steers, skills, ...turn }: AgentReply): Promise<{ session: string | null }> {
+async function agentReply({ agent, found, tools, write: put, keepPartial, asked, steers, skills, remote, ...turn }: AgentReply): Promise<{ session: string | null }> {
   const write = (chunk: UIMessageChunk) => {
     delivery.saw(chunk);
     put(chunk);
@@ -225,13 +240,19 @@ async function agentReply({ agent, found, tools, write: put, keepPartial, asked,
   };
   const { steer, steerable } = delivery;
   const served = await serve(await mcpTools(tools, { write, closeText, steer }), turn.signal);
+  // A remote turn (its host in `remote`): the agent runs on the host through a shim, in its `cwd` there, and its MCP tools
+  // are the app's, carried back over a reverse-forward tunnel. This one point switches every agent, for every session.
+  const remoteFoundFor = remote ? remoteFound(remote.dir, remote.host, found) : found;
+  const remoteEnvFor = remote ? remoteEnv({ dir: remote.dir, host: remote.host, remoteCwd: turn.cwd, agentCommand: agentCommandFor(agent.id), env: turn.env }) : turn.env;
+  const { mcp, tunnel } = await mcpForHost(served.mcp, remote);
   write({ type: "start-step" });
   try {
-    await agent.run(found, { ...turn, mcp: served.mcp, emit, steerable, ending: steer });
+    await agent.run(remoteFoundFor, { ...turn, env: remoteEnvFor, mcp, emit, steerable, ending: steer });
   } catch (error) {
     if (session && session !== turn.session) await keepPartial(session).catch(() => {});
     throw error;
   } finally {
+    if (tunnel) stop(tunnel);
     await delivery.finish();
     closeText();
     compacted("dropped");
@@ -240,6 +261,17 @@ async function agentReply({ agent, found, tools, write: put, keepPartial, asked,
     served.stop();
   }
   return { session };
+}
+
+/** The app's MCP server, reachable from the host over a reverse-forward tunnel for the turn (or itself, on this computer). */
+async function mcpForHost(mcp: { name: string; url: string; token: string }, remote: { dir: string; host: RemoteHost } | undefined): Promise<{ mcp: { name: string; url: string; token: string }; tunnel: ChildProcess | null }> {
+  if (!remote) return { mcp, tunnel: null };
+  const url = new URL(mcp.url);
+  const localPort = Number(url.port);
+  const remotePort = 20000 + (localPort % 30000);
+  await connect(remote.dir, remote.host, await hostPassword(remote.dir, remote.host.id)).catch(() => {});
+  const tunnel = forward(remote.dir, remote.host, localPort, remotePort);
+  return { mcp: { ...mcp, url: `http://127.0.0.1:${remotePort}/mcp` }, tunnel };
 }
 
 /** Where an agent works for a chat with no folder. */
@@ -281,6 +313,10 @@ export async function agentAnswer({ agent, found, model }: AgentModelOf, ask: { 
 export async function agentChunks(turn: { thread: Thread; ctx: ToolContext; store: Store; via: AgentModelOf & Pick<AgentTurn, "effort" | "fast">; trusts: boolean; steers: Steered; learned: (levels: Levels) => void; keep: (session: string) => Promise<unknown>; failed: (why: string) => void }): Promise<Produced> {
   const { thread, ctx, store, via, trusts, steers, learned, keep, failed } = turn;
   const chat: ChatAgent = { ...via, learned, env: await shellEnv() };
+  // A remote session (thread.hostId): its worktree is a path on that host, so `cwd` is that path and the agent runs there
+  // through the main/ssh shim. Nothing changes for a thread without a host.
+  const remoteHost = await hostById(store.dir, thread.hostId);
+  const remote = remoteHost && thread.worktreePath ? { dir: store.dir, host: remoteHost } : undefined;
   // The reply's own, not a call's (appTools).
   const { signal } = ctx;
   const tools = appTools(ctx, store);
@@ -301,7 +337,8 @@ export async function agentChunks(turn: { thread: Thread; ctx: ToolContext; stor
           asked: via.agent.forgets ? askedIn(thread) : null,
           system: systemPrompt(ctx),
           // A PR bot's isn't started in the pull request's files: it would take their instructions and settings for its own.
-          cwd: ctx.review ? noFolder() : (ctx.cwd ?? noFolder()),
+          cwd: ctx.review ? noFolder() : ((remote && thread.worktreePath) || (ctx.cwd ?? noFolder())),
+          ...(remote ? { remote } : {}),
           trusts: trusts || !ctx.cwd || !!ctx.review,
           tools,
           steers,

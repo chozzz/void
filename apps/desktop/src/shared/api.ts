@@ -14,6 +14,7 @@ import type { BillingTeam, MessageDirection, MessageReceipt, TeamLimit } from ".
 import type { WorktreeMode } from "./worktreeMode";
 import type { MovePlan } from "./moves";
 import type { OutgoingMessage, PickedAttachment, ProjectDestination, SeenUpTo, ProjectSetup, Steer, TeamKeyInfo, TeamProjectLink, TeamProjectScope, TeammateMessages } from "./types";
+import type { RemoteHostInput, RemoteHostSummary, RemoteFolder } from "./ssh";
 
 /**
  * The ID of the message the page is already showing, and whether the chat's branch was merged. `queue`, a steer's (Steer.queue):
@@ -452,6 +453,16 @@ export interface Api {
   importableServers: () => Promise<ImportableServer[]>;
   /** Brings those servers over (by key): resolves once each is connected (or not), unless `wait` is false. */
   importServers: (keys: string[], wait?: boolean) => Promise<PluginInfo[]>;
+  /** The remote hosts added, for a session to run on (main/ssh/hosts.ts). */
+  sshHosts: () => Promise<RemoteHostSummary[]>;
+  /** Adds a host, connecting to it to take its fingerprint; rejects with why it couldn't. */
+  sshAddHost: (input: RemoteHostInput) => Promise<RemoteHostSummary>;
+  /** Tries a host's details before adding: whether it connects, its fingerprint, and why not if it can't. */
+  sshTestHost: (input: RemoteHostInput) => Promise<{ reachable: boolean; fingerprint: string; error: string }>;
+  /** Removes a host; its connection files go too. */
+  sshRemoveHost: (id: string) => Promise<void>;
+  /** The folders a host has under `root` (its home by default), to pick a session's remote working folder. */
+  sshListFolders: (hostId: string, root: string) => Promise<RemoteFolder[]>;
 }
 
 /** What the main process tells the page unasked, by channel: each event's arguments. */

@@ -45,6 +45,9 @@ extraResources:
   # with the program its web search runs in, its license and its notice.
   - from: codex/${arch}
     to: codex
+  # The remote runner and its shim (src/remote/), run on a remote host by main/ssh/.
+  - from: src/remote
+    to: runner
 mac:
   category: public.app-category.developer-tools
   extendInfo:

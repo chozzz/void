@@ -7,6 +7,7 @@ import type { Label } from "../../shared/labels";
 import { SAID_NO } from "../../shared/saidNo";
 import type { BotLearning, EnvRequest, KeyScope, MemoryScope, MessagePermission, OutsideUse, PluginRequest, ProjectSkill, Proposal, QuestionRequest, RequestAnswer, Review, ReviewedPr, Trigger } from "../../shared/types";
 import type { ProviderModel } from "../providers";
+import { remoteFor } from "../ssh/remote";
 
 /** What the system prompt says that's the chat's. */
 export interface PromptContext {
@@ -152,6 +153,9 @@ export async function approve(ctx: ToolContext, toolCallId: string, tool: string
  * (approveOutside); it's never just refused.
  */
 export async function located(ctx: Pick<WorktreeContext, "cwd">, file: string): Promise<{ full: string; outside: boolean; failed: Error | null }> {
+  // A remote working folder (main/ssh/remote.ts): its paths are on the host, resolved there, never walked on this disk. The
+  // agent's file tools go on to read/write through remoteFs, so this path is what that uses.
+  if (remoteFor(ctx.cwd)) return { full: path.posix.join(ctx.cwd, file), outside: false, failed: null };
   const given = path.resolve(ctx.cwd, file);
   // The worktree as it is on disk is where its links are followed from: one reached through a link onto a share (~/code ->
   // /net/<host>/code) has that share's names looked at, as one there by its own path does. A file in it by its words is

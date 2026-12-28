@@ -202,6 +202,24 @@
   white-space: nowrap;
 }
 
+/* A Remote host's mark, before its name (Settings › Remote). */
+.setting-host-icon {
+  margin-right: 6px;
+  vertical-align: -2px;
+  color: var(--muted);
+}
+
+/* A session's host, in its "Run on" picker (ChatHost): its state as a small dot, still, like a task's activity dot's size. */
+.host-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.host-dot[data-host="connected"] { background: var(--added); }
+.host-dot[data-host="unreachable"] { background: var(--danger); }
+
 /* Its scope, after its name (Project settings): never at the row's right. */
 .setting-name > .setting-scope {
   margin-left: 6px;
