@@ -41,6 +41,7 @@ import { providerSignIn } from "./providerSignIn";
 import { inputsAfter, needsFollowUp, takeSteers } from "./steering";
 import { beginTurn, endTurn, type TurnStart } from "./turnEdits";
 import { autoApprovedIn, defaultsOf, keepBefore, keepSettingsIn, save, saved } from "./chatSettings";
+import { sshHandlers } from "./ssh/hosts";
 import type { Store } from "./store";
 
 // For automated checks: keys skip the system keychain (whose first use can prompt), and replies come from a mock model.
@@ -210,6 +211,7 @@ export async function registerAiIpc(store: Store, onChange: () => void) {
 
   return {
     ...pluginHandlers(plugins),
+    ...sshHandlers(store.dir),
     getAiSettings: settings,
     saveApiKey: (provider, key) => connect(provider, "key", { key }),
     providerChoices: () => providers.choices(),

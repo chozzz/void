@@ -18,6 +18,10 @@ export interface SettingsChange {
   effort?: Effort;
   fast?: boolean;
   autoApprove?: boolean;
+  /** The remote host a session runs on (ssh-hosts.json's id); "" is this computer. */
+  hostId?: string;
+  /** With a host, the working folder on it (its absolute path); with none, this computer's worktree. */
+  remotePath?: string;
 }
 
 /** A chat's settings as its replies go by them. */

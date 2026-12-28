@@ -6,6 +6,7 @@ import { ModelPicker } from "./ModelPicker";
 import { PermissionPicker } from "./PermissionPicker";
 import { SearchPicker } from "./Picker";
 import { useAiSettings } from "./queries";
+import { ChatHost, RemoteFolderPicker } from "./settings/RemoteSettings";
 import type { ChatRepo } from "./target";
 
 /**
@@ -20,6 +21,8 @@ export function ChatPickers({ thread, onChange, onOpenSettings }: { thread: Thre
     <>
       <ModelPicker value={own?.option?.id} chat={chat} onChange={(model) => onChange({ model })} onOpenSettings={onOpenSettings} />
       <PermissionPicker value={own?.autoApprove} onChange={(autoApprove) => onChange({ autoApprove })} />
+      <ChatHost hostId={thread.hostId} onChange={(hostId) => onChange({ hostId })} />
+      {thread.hostId && <RemoteFolderPicker hostId={thread.hostId} value={thread.worktreePath ?? ""} onChange={(remotePath) => onChange({ remotePath })} />}
     </>
   );
 }

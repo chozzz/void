@@ -407,6 +407,8 @@ export interface ThreadHead extends CutOff {
   making?: true;
   /** The computer it's on: the app's install id there (`devices.install_id`). */
   deviceId?: string;
+  /** A remote host the session runs on (ssh-hosts.json's id); with it, `worktreePath` is a path on that host, not here. */
+  hostId?: string;
   /** The team it was made in (an agent's, its task's): shown only while that team is, and shared with it (cloud.ts). */
   teamId?: string;
   /** Human sends awaiting the team's usage check. Only IDs leave a private chat. Cleared after acknowledgment. */

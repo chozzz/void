@@ -355,11 +355,19 @@ export const threadHandlers = {
   // A chat's own settings: changed for it alone, and they're its kind's latest, which a new one starts with. Full access
   // picked, what it was waiting to be allowed is.
   setChatSettings: async (threadId, asked: SettingsChange) => {
+    const { hostId, remotePath, ...rest } = asked;
     const thread = await store.need(threadId);
-    const next = changedSettings(thread, await aiSettings(), asked);
-    const state = await change(threadId, (t) => putSettings(t, next));
-    await keepLatest(kindOf(thread), next.model ?? "", asked);
-    if (asked.autoApprove) allowWaiting(threadId);
+    const next = changedSettings(thread, await aiSettings(), rest);
+    const state = await change(threadId, (t) => {
+      putSettings(t, next);
+      if (hostId !== undefined) {
+        if (hostId) t.hostId = hostId;
+        else delete t.hostId;
+      }
+      if (remotePath !== undefined && hostId) t.worktreePath = remotePath;
+    });
+    await keepLatest(kindOf(thread), next.model ?? "", rest);
+    if (rest.autoApprove) allowWaiting(threadId);
     return state;
   },
   // A chat archived, or back (sessionLife.ts): a session's own, its tabs too, and their side chats and background agents, the
