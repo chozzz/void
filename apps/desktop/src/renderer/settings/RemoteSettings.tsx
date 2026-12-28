@@ -150,8 +150,8 @@ export function ChatHost({ hostId, onChange }: { hostId: string | null | undefin
  * entry opens it (goes in), its parent ("..") goes back up. The folder it's on is what the session runs in once picked.
  */
 export function RemoteFolderPicker({ hostId, value, onChange }: { hostId: string; value: string; onChange: (path: string) => void }) {
-  const root = value || "~";
-  const [cwd, setCwd] = useState(value || root);
+  // The host's folder is independent of the local worktree: it starts at the host's home, not the chat's local path.
+  const [cwd, setCwd] = useState(value || "~");
   const folders = useQuery({ queryKey: ["ssh-folders", hostId, cwd], queryFn: () => api.sshListFolders(hostId, cwd), staleTime: 0 });
   const icon = <Server size={14} />;
   const options: { value: string; label: string; icon: ReactNode; name?: string }[] = (folders.data ?? []).flatMap((f: RemoteFolder) => (f.folder ? [{ value: f.path, label: f.name === ".." ? ".." : f.name, icon, name: `Open ${f.name}` }] : []));
