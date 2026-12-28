@@ -42,6 +42,7 @@ import { inputsAfter, needsFollowUp, takeSteers } from "./steering";
 import { beginTurn, endTurn, type TurnStart } from "./turnEdits";
 import { autoApprovedIn, defaultsOf, keepBefore, keepSettingsIn, save, saved } from "./chatSettings";
 import { sshHandlers } from "./ssh/hosts";
+import { noteThread } from "./ssh/remote";
 import type { Store } from "./store";
 
 // For automated checks: keys skip the system keychain (whose first use can prompt), and replies come from a mock model.
@@ -395,6 +396,8 @@ async function prepare(thread: Thread, entry: Going): Promise<Turn> {
     env: await projectKeys(thread, envVars, keysChanged),
     chatModels: modelChoices(listed.models, option.provider),
   };
+  // A remote session's folder runs on its host (main/ssh/remote.ts): Void's own tools (bash, git) go over SSH there too.
+  void noteThread(store.dir, thread);
   // An agent's told its default effort too, where it says one (its own config's might be another), and its word for fast.
   const chat = via && { ...via, effort: effort ?? option.defaultEffort ?? null, fast: fast ? via.fastMode : null };
   // Signed out, as its reply found: looked at now, so it's shown so (disabled, its Sign in in Settings), not minutes from now.

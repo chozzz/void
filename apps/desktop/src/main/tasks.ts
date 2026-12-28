@@ -1,9 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { WorkItem, WorkLog } from "../shared/types";
+import type { RemoteHost } from "../shared/ssh";
 import { signal as kill, spawnChild } from "./children";
 import { redact } from "./envVars";
 import { watch } from "./runaway";
 import { commandLine, shellEnv } from "./shellEnv";
+import { spawnSsh, stop as killSsh } from "./ssh/connection";
+import { remoteFor } from "./ssh/remote";
 
 /** The start and end of long output, which is where errors and summaries are. */
 export function clip(text: string, max = 30_000): string {
@@ -101,6 +104,9 @@ const STOPPED_MS = 6_000;
  */
 // oxlint-disable-next-line eslint/max-params -- agent/shell.ts (another's, being cut too) calls it so
 export async function run(command: string, cwd: string, timeoutMs: number, signal: AbortSignal, env: Record<string, string> = {}) {
+  // A remote working folder (main/ssh/remote.ts): the command runs on its host, over SSH, so it works in the host's files.
+  const remote = remoteFor(cwd);
+  if (remote) return remoteRunCommand({ command, dir: remote.dir, host: remote.host, env, timeoutMs, signal });
   const proc = await spawn(command, cwd, env);
   let timedOut = false;
   let waiting: NodeJS.Timeout | undefined;
@@ -124,6 +130,24 @@ export async function run(command: string, cwd: string, timeoutMs: number, signa
   clearTimeout(waiting);
   signal.removeEventListener("abort", stop);
   return { exitCode: proc.exitCode, output: clip(redact({ output: proc.output }, env).output), timedOut };
+}
+
+/** A foreground command on a remote host: run over ssh, ended by its timeout or the turn's stop, its output as text. */
+async function remoteRunCommand({ command, dir, host, env, timeoutMs, signal }: { command: string; dir: string; host: RemoteHost; env: Record<string, string>; timeoutMs: number; signal: AbortSignal }) {
+  const child = spawnSsh(dir, host, command);
+  let output = "";
+  child.stdout?.on("data", (d: Buffer) => (output = (output + d.toString()).slice(-500_000)));
+  child.stderr?.on("data", (d: Buffer) => (output = (output + d.toString()).slice(-500_000)));
+  let timedOut = false;
+  const ended = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const timer = setTimeout(() => { timedOut = true; killSsh(child); }, timeoutMs);
+  const onAbort = () => killSsh(child);
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  await ended;
+  clearTimeout(timer);
+  signal.removeEventListener("abort", onAbort);
+  return { exitCode: 0, output: redact({ output }, env).output, timedOut };
 }
 
 const tasks = new Map<string, Task>();

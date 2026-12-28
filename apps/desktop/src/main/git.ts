@@ -8,6 +8,8 @@ import { getSystemErrorMessage } from "node:util";
 import type { Worktree, WorktreesFolder } from "../shared/types";
 import type { WorktreeMode } from "../shared/worktreeMode";
 import { exec, ExecError, GIT_MS, NO_LIMIT, timedOut } from "./children";
+import { remoteFor } from "./ssh/remote";
+import { run as sshRun } from "./ssh/connection";
 
 // Packaged, in the app's Resources (electron-builder.yml's extraResources), where python3 can read it.
 const COW_WORKTREE = app.isPackaged ? path.join(process.resourcesPath, "cow-worktree", "cow_worktree.py") : path.join(__dirname, "../../../../packages/cow-worktree/cow_worktree.py");
@@ -17,7 +19,16 @@ const COW_WORKTREE = app.isPackaged ? path.join(process.resourcesPath, "cow-work
  * reads), so the app's looks every few seconds never make an agent's own commit, or the user's, fail on index.lock; what
  * must lock (a commit, a checkout) still does.
  */
-const gitFor = async (timeout: number, cwd: string, args: string[]) => (await exec("git", args, { cwd, timeout, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, maxBuffer: 256 * 1024 * 1024 })).stdout;
+const gitFor = async (timeout: number, cwd: string, args: string[]): Promise<string> => {
+  // A remote working folder: git runs on its host, over ssh, so status/diff/branches show the host's repository.
+  const remote = remoteFor(cwd);
+  if (remote) {
+    const quoted = args.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" ");
+    const { stdout } = await sshRun(remote.dir, remote.host, `git -C '${cwd.replace(/'/g, `'\\''`)}' ${quoted}`, { timeout });
+    return stdout;
+  }
+  return (await exec("git", args, { cwd, timeout, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, maxBuffer: 256 * 1024 * 1024 })).stdout;
+};
 
 /** Something quick asked of git: stopped, an error, past GIT_MS. */
 export const git = (cwd: string, ...args: string[]): Promise<string> => gitFor(GIT_MS, cwd, args);
